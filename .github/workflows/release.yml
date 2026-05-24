@@ -1,0 +1,87 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+# Default to a closed token so jobs explicitly grant what they need.
+permissions: {}
+
+concurrency:
+  group: pypi-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build distribution
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: pip install --upgrade build twine
+
+      - name: Assert package version matches tag
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          file_version=$(python -c "import runpy; print(runpy.run_path('aiopvapi/__version__.py')['__version__'])")
+          if [ "$tag" != "$file_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME implies version $tag but aiopvapi/__version__.py is $file_version"
+            exit 1
+          fi
+
+      - name: Build sdist + wheel
+        run: python -m build
+
+      - name: Validate distributions
+        run: |
+          twine check dist/*
+          pip install dist/*.whl
+          python -c "import aiopvapi; print(aiopvapi.__version__)"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    # Configure once at https://pypi.org/manage/account/publishing/ with:
+    #   PyPI project: aiopvapi
+    #   Owner: sander76, Repo: aio-powerview-api
+    #   Workflow: release.yml, Environment: pypi
+    environment:
+      name: pypi
+      url: https://pypi.org/project/aiopvapi/
+
+    # OIDC token for PyPI Trusted Publishing - no API secret needed.
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@6733eb7d741f0b11ec6a39b58540dab7590f9b7d # v1.14.0
